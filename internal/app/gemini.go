@@ -249,8 +249,21 @@ func applyMode8Slots(inner []interface{}) {
 }
 
 // applyNoHangSlots 给付费号容易挂起的 mode 补槽。signedIn 为真表示这次带登录 cookie，
-// paid 为真表示查到这个号是付费档（jSf9Qc 档位 > 1，见 tier.go），tw 是思考档（header 下标 15）。
-func applyNoHangSlots(inner []interface{}, mode int, signedIn, paid bool, tw int) {
+// paid 为真表示查到这个号是个人付费档（jSf9Qc 档位 > 1），workspace 为真表示 Workspace 账号
+// （jSf9Qc 返回 1007），tw 是思考档（header 下标 15）。
+func applyNoHangSlots(inner []interface{}, mode int, signedIn, paid, workspace bool, tw int) {
+	if workspace {
+		// Workspace 账号带上 inner[49]=40 会被上游直接拒绝（BardErrorInfo 1061）。
+		// 浏览器抓包及实测显示 Workspace 对 mode 3 (4 Neon) 和 mode 8 (4 Carbon) 需填 inner[49]=0。
+		if signedIn && (mode == 3 || mode == 8) {
+			inner[49] = 0
+		}
+		if signedIn && mode == 8 {
+			inner[91] = 1
+			inner[98] = 1
+		}
+		return
+	}
 	if mode == 8 {
 		applyMode8Slots(inner)
 	}
@@ -865,8 +878,11 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	if tw != thinkingNormal {
 		inner[96] = 1
 	}
-	applyNoHangSlots(inner, mc.Mode, cookieStr != "",
-		cookieStr != "" && paidAccount(cookieStr, sapisid, xsrfToken, proxyURL, authUser), tw)
+	tier := 0
+	if cookieStr != "" {
+		tier = accountTier(cookieStr, sapisid, xsrfToken, proxyURL, authUser)
+	}
+	applyNoHangSlots(inner, mc.Mode, cookieStr != "", tier > 1, tier == tierWorkspace, tw)
 	// 媒体工具开关。填了服务端就换后端模型出图/出乐（响应里带产物引用，字节要另取）。
 	if mc.Tool > 0 {
 		inner[49] = mc.Tool
@@ -1054,6 +1070,10 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		// one extra video per attempt (burning daily quota). Once a conversation id
 		// exists, treat it as accepted and let fetchMediaArtifacts poll hNvQHb.
 		if !hasContentFrame(string(raw)) && !videoAccepted(mc.Tool, string(raw)) {
+			if isAccountUnavailableError(string(raw)) {
+				lastErr = fmt.Errorf("upstream rejected request: BardErrorInfo 1061 (Gemini feature/slot unavailable for this account)")
+				break
+			}
 			lastErr = fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(raw))
 			if pickedOK {
 				// 记进代理健康度：1155 跟出口质量强相关（干净出口 60+ 次 0 发生，
@@ -1592,6 +1612,11 @@ func hasContentFrame(raw string) bool {
 		}
 	}
 	return false
+}
+
+// isAccountUnavailableError 判断上游是否返回 BardErrorInfo 1061（账号/请求槽位不可用，重试无益）。
+func isAccountUnavailableError(raw string) bool {
+	return strings.Contains(raw, "BardErrorInfo") && strings.Contains(raw, "[1061,")
 }
 
 // extractResponseText parses StreamGenerate's wrb.fr stream and returns the

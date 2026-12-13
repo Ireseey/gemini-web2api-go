@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -18,8 +19,10 @@ import (
 // 临时对话失效（见 applyNoHangSlots）。
 
 const (
-	tierTTL      = 12 * time.Hour   // 档位基本不变
-	tierRetryTTL = 10 * time.Minute // 查失败时多久后再查，期间按「不知道」处理
+	tierTTL       = 12 * time.Hour   // 档位基本不变
+	tierRetryTTL  = 10 * time.Minute // 查失败时多久后再查，期间按「不知道」处理
+	tierUnknown   = 0
+	tierWorkspace = -1 // jSf9Qc 返回 BardErrorInfo 1007（Workspace 账号无个人版 /usage 权限）
 )
 
 type tierEntry struct {
@@ -50,9 +53,11 @@ func accountTier(cookie, sapisid, xsrf, proxyURL string, authuser int) int {
 
 	t, err := fetchTierFn(cookie, sapisid, xsrf, proxyURL, authuser)
 	e := tierEntry{tier: t, fetched: time.Now(), ttl: tierTTL}
-	if err != nil || t <= 0 {
+	if err != nil || t == tierUnknown {
 		logf("[tier] 查账号档位失败，按未知处理: %v", err)
-		e = tierEntry{tier: 0, fetched: time.Now(), ttl: tierRetryTTL}
+		e = tierEntry{tier: tierUnknown, fetched: time.Now(), ttl: tierRetryTTL}
+	} else if t == tierWorkspace {
+		logf("[tier] 识别为 Workspace 账号（jSf9Qc 1007），跳过个人版 inner[49]=40 补槽")
 	}
 	tierMu.Lock()
 	tierCache[key] = e
@@ -160,10 +165,24 @@ func parseTierPayload(body string) (int, error) {
 			return int(f), nil
 		}
 	}
+	if isUsagePermissionDenied(body) {
+		return tierWorkspace, nil
+	}
 	return 0, fmt.Errorf("jSf9Qc: no tier in response")
+}
+
+func isUsagePermissionDenied(body string) bool {
+	return strings.Contains(body, `"jSf9Qc"`) &&
+		strings.Contains(body, "BardErrorInfo") &&
+		strings.Contains(body, "[1007,")
 }
 
 // paidAccount 是 accountTier 的布尔版：确定是付费号才为真，查不到按免费处理（维持旧行为）。
 func paidAccount(cookie, sapisid, xsrf, proxyURL string, authuser int) bool {
 	return accountTier(cookie, sapisid, xsrf, proxyURL, authuser) > 1
+}
+
+// workspaceAccount 判断账号是否为 Google Workspace 账号（jSf9Qc 返回 1007 无权限）。
+func workspaceAccount(cookie, sapisid, xsrf, proxyURL string, authuser int) bool {
+	return accountTier(cookie, sapisid, xsrf, proxyURL, authuser) == tierWorkspace
 }

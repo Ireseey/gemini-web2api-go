@@ -145,7 +145,8 @@ func dispatchMCP(req *rpcRequest) *rpcResponse {
 			if query == "" {
 				return ok(toolTextError("query 不能为空"))
 			}
-			text, err := mcpWebSearch(query)
+			model := strings.TrimSpace(getStr(p.Arguments, "model"))
+			text, err := mcpWebSearch(query, model)
 			if err != nil {
 				return ok(toolTextError("搜索失败: " + err.Error()))
 			}
@@ -205,6 +206,10 @@ func webSearchToolDef() map[string]interface{} {
 					"type":        "string",
 					"description": "The search query or question to research.",
 				},
+				"model": map[string]interface{}{
+					"type":        "string",
+					"description": "Optional Gemini model id (e.g. gemini-4-hydrogen-thinking, gemini-4-neon, gemini-4-neon-thinking, gemini-4-carbon). Defaults to the server's default_model.",
+				},
 			},
 			"required": []interface{}{"query"},
 		},
@@ -212,10 +217,23 @@ func webSearchToolDef() map[string]interface{} {
 }
 
 // mcpWebSearch 执行一次联网搜索，返回"答案 + 来源清单"的文本。
-func mcpWebSearch(query string) (string, error) {
-	mc, ok := Models[rtCfg().DefaultModel]
-	if !ok || mc.Retired != "" {
-		mc = Models[fallbackDefaultModel]
+func mcpWebSearch(query, modelName string) (string, error) {
+	var mc ModelConfig
+	if modelName != "" {
+		var err error
+		_, mc, err = resolveModel(modelName)
+		if err != nil {
+			return "", err
+		}
+		if mc.Tool > 0 {
+			return "", fmt.Errorf("model %q is a media/tool model and cannot be used for web_search", modelName)
+		}
+	} else {
+		var ok bool
+		mc, ok = Models[rtCfg().DefaultModel]
+		if !ok || mc.Retired != "" {
+			mc = Models[fallbackDefaultModel]
+		}
 	}
 	res, err := streamGenerate(query, query, mc, nil, nil)
 	if err != nil {

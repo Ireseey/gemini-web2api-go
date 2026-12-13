@@ -86,3 +86,40 @@ func TestMCPVideoTools(t *testing.T) {
 		t.Fatalf("with video: %v", m)
 	}
 }
+
+func TestMCPWebSearchModelSchemaAndValidation(t *testing.T) {
+	m := mcpCall(t, "tools/list", map[string]any{})
+	tools := m["tools"].([]interface{})
+	ws := tools[0].(map[string]interface{})
+	if ws["name"] != "web_search" {
+		t.Fatalf("first tool = %v, want web_search", ws["name"])
+	}
+	schema := ws["inputSchema"].(map[string]interface{})
+	props := schema["properties"].(map[string]interface{})
+	if _, ok := props["model"]; !ok {
+		t.Fatalf("web_search schema missing optional model property: %v", props)
+	}
+	req := schema["required"].([]interface{})
+	if len(req) != 1 || req[0] != "query" {
+		t.Fatalf("web_search required = %v, want [query]", req)
+	}
+
+	// 未知模型应返回 tool error
+	res := mcpCall(t, "tools/call", map[string]any{
+		"name":      "web_search",
+		"arguments": map[string]any{"query": "hello", "model": "non-existent-model"},
+	})
+	if res["isError"] != true {
+		t.Fatalf("unknown model should be a tool error: %v", res)
+	}
+
+	// 媒体模型不能用于 web_search
+	// 先确保 hasCookie() 查表时即使无账号返回 unavailable，也应是 tool error；若有账号则是 tool model 错误
+	res = mcpCall(t, "tools/call", map[string]any{
+		"name":      "web_search",
+		"arguments": map[string]any{"query": "hello", "model": "gemini-image"},
+	})
+	if res["isError"] != true {
+		t.Fatalf("media model should be a tool error: %v", res)
+	}
+}

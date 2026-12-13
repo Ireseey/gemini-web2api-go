@@ -18,6 +18,15 @@ func TestParseTierPayload(t *testing.T) {
 	if _, err := parseTierPayload(`[["wrb.fr","jSf9Qc",null,null,null,null,"generic"]]`); err == nil {
 		t.Fatal("空 payload 应报错")
 	}
+
+	wsBody := `)]}'
+
+246
+[["wrb.fr","jSf9Qc",null,null,null,[7,null,[["type.googleapis.com/assistant.boq.bard.application.BardErrorInfo",[1007,null,"You don't have permission for this action. (1007)"]]]],"generic"]]
+`
+	if got, err := parseTierPayload(wsBody); err != nil || got != tierWorkspace {
+		t.Fatalf("Workspace 1007 got %d, %v; want %d", got, err, tierWorkspace)
+	}
 }
 
 func TestAccountTierCachesAndRetries(t *testing.T) {
@@ -55,5 +64,20 @@ func TestAccountTierCachesAndRetries(t *testing.T) {
 	fetchTierFn = func(_, _, _, _ string, _ int) (int, error) { t.Fatal("不该查"); return 0, nil }
 	if accountTier("", "", "x", "", 0) != 0 || accountTier("SAPISID=d", "d", "", "", 0) != 0 {
 		t.Fatal("缺 cookie 或 XSRF 应返回 0")
+	}
+
+	// Workspace 账号（jSf9Qc 1007）缓存为 tierWorkspace，不视为付费个人号。
+	wsCalls := 0
+	fetchTierFn = func(_, _, _, _ string, _ int) (int, error) { wsCalls++; return tierWorkspace, nil }
+	for i := 0; i < 2; i++ {
+		if !workspaceAccount("SAPISID=ws", "ws", "x", "", 0) {
+			t.Fatal("Workspace 账号应识别为 workspaceAccount=true")
+		}
+	}
+	if wsCalls != 1 {
+		t.Fatalf("Workspace 账号应缓存，实际查询 %d 次", wsCalls)
+	}
+	if paidAccount("SAPISID=ws", "ws", "x", "", 0) {
+		t.Fatal("Workspace 账号不应判为个人付费号 paidAccount")
 	}
 }
